@@ -1,17 +1,20 @@
 # Skin Presets
 
-[Скачать Skin Presets для Windows x64](https://github.com/fobesyka-beep/skin-presets/releases/latest)
+[Скачать / Download · Windows x64](https://github.com/fobesyka-beep/skin-presets/releases/latest)
 
-Приложение для Windows 10/11 x64 и Minecraft Java Edition. Запустите **Skin Presets.exe**. В настройках доступны системный язык, русский и английский.
+## Русский
 
-## Пресеты
+Пресеты скинов и плащей для Minecraft Java Edition на Windows 10/11 x64. Интерфейс доступен на русском и английском.
 
-В библиотеке видны миниатюры сохранённых скинов. Нажмите на карточку для большого предпросмотра или дважды нажмите, чтобы открыть редактор.
+- **Просмотр.** Клик по карточке показывает скин в 3D. Вращайте модель мышью или откройте редактор двойным кликом.
+- **Пресет.** Добавьте PNG 64×64 или 64×32, выберите модель Стива или Алекс и сохраните. Выберите «Без плаща» или плащ из профиля после входа через Microsoft. Плащ можно менять отдельно.
 
-1. Нажмите «Новый пресет» и выберите или перетащите PNG размером 64 × 64 или 64 × 32.
-2. Выберите модель «Стив / широкие руки» или «Алекс / тонкие руки». Модель в предпросмотре можно вращать мышью.
-3. Нажмите «Выберите плащ». В окне доступны «Без плаща» и плащи из вашего профиля Minecraft Java после входа через Microsoft.
-4. Нажмите «Сохранить пресет». Пункт «Сменить только плащ» в боковой панели работает независимо от пресета.
+## English
+
+Skin and cape presets for Minecraft Java Edition on Windows 10/11 x64. The interface is available in English and Russian.
+
+- **Preview.** Click a card to see the skin in 3D. Drag to rotate the model or double-click to open the editor.
+- **Presets.** Add a 64×64 or 64×32 PNG, choose the Steve or Alex model, and save. Choose **No cape** or a cape from your profile after signing in with Microsoft. You can also change the cape separately.
 
 ## Применение к аккаунту
 
