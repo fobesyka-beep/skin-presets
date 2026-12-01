@@ -119,7 +119,7 @@ pub fn paint_head(painter: &Painter, rect: Rect, skin: Option<&RgbaImage>) {
 
 pub fn paint_cape(painter: &Painter, rect: Rect, cape: Option<&RgbaImage>) {
     let side = Side::Back;
-    let pixels = Atlas::new(0, 0, CAPE_SIZE).face(side);
+    let pixels = cape_face(side);
     let size = vec2(pixels.width as f32, pixels.height as f32);
     let scale = (rect.width() / size.x).min(rect.height() / size.y);
     let display_rect = Rect::from_center_size(rect.center(), size * scale);
@@ -247,7 +247,7 @@ impl Camera {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Side {
     Front,
     Back,
@@ -379,6 +379,21 @@ impl FacePixels {
     }
 }
 
+fn cape_face(side: Side) -> FacePixels {
+    // The worn cape is turned 180° around Y relative to its local texture layout.
+    let atlas_side = match side {
+        Side::Front => Side::Back,
+        Side::Back => Side::Front,
+        Side::Left => Side::Right,
+        Side::Right => Side::Left,
+        Side::Top | Side::Bottom => side,
+    };
+    FacePixels {
+        mirrored: matches!(side, Side::Top | Side::Bottom),
+        ..Atlas::new(0, 0, CAPE_SIZE).face(atlas_side)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Part {
     Head,
@@ -489,7 +504,11 @@ impl<'a> Model<'a> {
             let light = 0.80 + 0.19 * normal.y + 0.10 * direction.z - 0.07 * direction.x;
             self.faces.push(ModelFace {
                 side,
-                pixels: atlas.face(side),
+                pixels: if cape {
+                    cape_face(side)
+                } else {
+                    atlas.face(side)
+                },
                 texture,
                 corners: [start, right, down].map(|point| self.camera.position(point)),
                 depth,
@@ -692,12 +711,66 @@ mod tests {
     }
 
     #[test]
-    fn cape_outside_reads_the_back_from_a_scaled_texture() {
+    fn cape_tile_reads_the_outer_face_in_screen_order_from_a_scaled_texture() {
         let mut cape = RgbaImage::new(128, 64);
-        cape.put_pixel(25, 3, image::Rgba([36, 97, 83, 255]));
-        let source = Texture::cape(&cape).unwrap();
-        let outside = Atlas::new(0, 0, CAPE_SIZE).face(Side::Back);
+        cape.put_pixel(3, 3, image::Rgba([36, 97, 83, 255]));
+        cape.put_pixel(21, 3, image::Rgba([165, 74, 46, 255]));
+        cape.put_pixel(25, 3, image::Rgba([83, 83, 83, 255]));
+        let output = egui::Context::default().run(egui::RawInput::default(), |ctx| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(10.0, 16.0));
+            paint_cape(&painter, rect, Some(&cape));
+        });
+        let texture = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => Some(mesh),
+                _ => None,
+            })
+            .unwrap();
 
-        assert_eq!(source.pixel(outside, Side::Back, 0, 0), [36, 97, 83, 255]);
+        assert_eq!(texture.vertices[0].color, Color32::from_rgb(36, 97, 83));
+        assert_eq!(texture.vertices[4].color, Color32::from_rgb(165, 74, 46));
+    }
+
+    #[test]
+    fn worn_cape_applies_the_180_degree_y_rotation_to_all_texture_faces() {
+        let image = RgbaImage::new(64, 64);
+        let cape = Texture::cape(&image).unwrap();
+        let directions = [
+            (0.0, 0.0, Side::Front, (12, 1), (21, 16)),
+            (PI, 0.0, Side::Back, (1, 1), (10, 16)),
+            (PI / 2.0, 0.0, Side::Left, (11, 1), (11, 16)),
+            (-PI / 2.0, 0.0, Side::Right, (0, 1), (0, 16)),
+            (0.0, PI / 2.0, Side::Top, (10, 0), (1, 0)),
+            (0.0, -PI / 2.0, Side::Bottom, (20, 0), (11, 0)),
+        ];
+        for (yaw, pitch, side, top_left, bottom_right) in directions {
+            let mut model = Model {
+                faces: Vec::new(),
+                camera: Camera::new(yaw, pitch, Pos2::ZERO, 1.0),
+                skin: None,
+            };
+            model.cuboid(
+                [Point::new(-5.0, 8.0, -3.4), Point::new(5.0, 24.0, -2.4)],
+                Atlas::new(0, 0, CAPE_SIZE),
+                cape,
+                true,
+            );
+            let pixels = model
+                .faces
+                .into_iter()
+                .find(|face| face.side == side)
+                .unwrap()
+                .pixels;
+
+            assert_eq!(pixels.pixel(0, 0), top_left, "{side:?} top-left");
+            assert_eq!(
+                pixels.pixel(pixels.width - 1, pixels.height - 1),
+                bottom_right,
+                "{side:?} bottom-right",
+            );
+        }
     }
 }

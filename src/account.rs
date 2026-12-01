@@ -23,6 +23,8 @@ const MINECRAFT_LOGIN_URL: &str =
 const MINECRAFT_PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
 const SKIN_UPLOAD_URL: &str = "https://api.minecraftservices.com/minecraft/profile/skins";
 const CAPE_URL: &str = "https://api.minecraftservices.com/minecraft/profile/capes/active";
+// Public desktop OAuth client registration approved by Mojang.
+const CLIENT_ID: &str = "9fb0356b-274f-43e9-bf23-fea2caa01aa2";
 const SIGN_IN_SCOPE: &str = "XboxLive.signin";
 const MAX_TEXTURE_BYTES: u64 = 1024 * 1024;
 
@@ -58,7 +60,6 @@ pub enum CapeChange<'a> {
 
 #[derive(Debug)]
 pub enum AccountError {
-    InvalidClientId,
     Browser,
     Loopback,
     Cancelled,
@@ -112,8 +113,6 @@ impl Service {
 impl AccountError {
     pub fn message(&self, russian: bool) -> String {
         match (self, russian) {
-            (Self::InvalidClientId, false) => "Enter the approved Microsoft Application (client) ID.",
-            (Self::InvalidClientId, true) => "Укажите одобренный идентификатор приложения Microsoft (Client ID).",
             (Self::Browser, false) => "Could not open your browser for Microsoft sign-in.",
             (Self::Browser, true) => "Не удалось открыть браузер для входа в Microsoft.",
             (Self::Loopback, false) => "Could not start the local Microsoft sign-in callback.",
@@ -122,16 +121,16 @@ impl AccountError {
             (Self::Cancelled, true) => "Вход отменён.",
             (Self::Timeout, false) => "Sign-in timed out. Try again.",
             (Self::Timeout, true) => "Время ожидания входа истекло. Попробуйте ещё раз.",
-            (Self::OAuthDenied, false) => "Microsoft declined sign-in. Check your account and the app registration.",
-            (Self::OAuthDenied, true) => "Microsoft отклонила вход. Проверьте аккаунт и регистрацию приложения.",
+            (Self::OAuthDenied, false) => "Microsoft declined sign-in. Check your account and try again.",
+            (Self::OAuthDenied, true) => "Microsoft отклонила вход. Проверьте аккаунт и попробуйте снова.",
             (Self::XboxProfile, false) => "Create an Xbox profile for this Microsoft account, then sign in again.",
             (Self::XboxProfile, true) => "Создайте профиль Xbox для этой учётной записи Microsoft, затем войдите снова.",
             (Self::XboxFamily, false) => "Xbox requires this account to be added to a Microsoft family.",
             (Self::XboxFamily, true) => "Xbox требует добавить эту учётную запись в семейную группу Microsoft.",
-            (Self::AppNotApproved, false) => "Minecraft Services rejected this app ID. Use an app ID approved for the Java Edition API.",
-            (Self::AppNotApproved, true) => "Minecraft Services отклонила ID приложения. Укажите ID с разрешением на доступ к API Java Edition.",
-            (Self::NoProfile, false) => "This account has no Minecraft Java Edition profile. Check your license and launch the game once.",
-            (Self::NoProfile, true) => "У этой учётной записи нет профиля Minecraft Java Edition. Проверьте лицензию и запустите игру хотя бы раз.",
+            (Self::AppNotApproved, false) => "Minecraft Services denied access for Skin Presets.",
+            (Self::AppNotApproved, true) => "Сервисы Minecraft отклонили доступ для Skin Presets.",
+            (Self::NoProfile, false) => "This account has no Minecraft profile. Check your license and launch the game once.",
+            (Self::NoProfile, true) => "У этой учётной записи нет профиля Minecraft. Проверьте лицензию и запустите игру хотя бы раз.",
             (Self::SessionExpired, false) => "The Minecraft session expired. Sign in again.",
             (Self::SessionExpired, true) => "Сеанс Minecraft истёк. Войдите снова.",
             (Self::UnownedCape, false) => "This cape is unavailable on the signed-in Minecraft account.",
@@ -160,15 +159,7 @@ pub struct Account {
 }
 
 impl Account {
-    pub fn sign_in(
-        client_id: &str,
-        cancel: &AtomicBool,
-        russian: bool,
-    ) -> Result<(Self, Profile), AccountError> {
-        let client_id = client_id.trim();
-        if !valid_client_id(client_id) {
-            return Err(AccountError::InvalidClientId);
-        }
+    pub fn sign_in(cancel: &AtomicBool, russian: bool) -> Result<(Self, Profile), AccountError> {
         check_cancel(cancel)?;
 
         let client = Client::builder()
@@ -196,7 +187,7 @@ impl Account {
         let authorize_url = Url::parse_with_params(
             AUTHORIZE_URL,
             [
-                ("client_id", client_id),
+                ("client_id", CLIENT_ID),
                 ("response_type", "code"),
                 ("response_mode", "query"),
                 ("redirect_uri", redirect_uri.as_str()),
@@ -217,7 +208,7 @@ impl Account {
 
         let microsoft: AccessToken = decode(send(
             client.post(TOKEN_URL).form(&[
-                ("client_id", client_id),
+                ("client_id", CLIENT_ID),
                 ("grant_type", "authorization_code"),
                 ("code", code.as_str()),
                 ("redirect_uri", redirect_uri.as_str()),
@@ -412,17 +403,6 @@ struct XboxUser {
 struct XboxError {
     #[serde(rename = "XErr")]
     error: u64,
-}
-
-fn valid_client_id(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, byte)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
 }
 
 fn random_oauth_value() -> Result<String, AccountError> {

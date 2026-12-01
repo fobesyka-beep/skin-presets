@@ -134,7 +134,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         heading(ui, "Skin Presets", 21.0);
-                        hint(ui, "Minecraft Java Edition");
+                        hint(ui, "Minecraft");
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button(t.get("Settings", "Настройки")).clicked() {
@@ -441,7 +441,6 @@ impl App {
                 self.draft.name.as_str()
             };
             ui.add(egui::Label::new(RichText::new(name).size(19.0).strong()).truncate());
-            hint(ui, t.model(self.draft.model));
             hint(ui, t.cape(&self.draft.cape));
         } else {
             let (rect, _) =
@@ -642,7 +641,11 @@ impl App {
             if let Some(library) = &mut self.library {
                 let before = library.data.language;
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut library.data.language, Language::System, t.get("System", "Системный"));
+                    ui.selectable_value(
+                        &mut library.data.language,
+                        Language::System,
+                        t.get("System", "Системный"),
+                    );
                     ui.selectable_value(&mut library.data.language, Language::Russian, "Русский");
                     ui.selectable_value(&mut library.data.language, Language::English, "English");
                 });
@@ -656,33 +659,41 @@ impl App {
             if let Some(profile) = &self.profile {
                 ui.label(RichText::new(&profile.name).color(GREEN).strong());
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.pending.is_none(), Button::new(t.get("Refresh profile", "Обновить профиль"))).clicked() {
+                    if ui
+                        .add_enabled(
+                            self.pending.is_none(),
+                            Button::new(t.get("Refresh profile", "Обновить профиль")),
+                        )
+                        .clicked()
+                    {
                         if let Some(account) = self.account.clone() {
                             self.settings = false;
-                            self.work(context, move || WorkResult::Update(account.profile(), UpdateKind::Refresh));
+                            self.work(context, move || {
+                                WorkResult::Update(account.profile(), UpdateKind::Refresh)
+                            });
                         }
                     }
-                    if ui.add_enabled(self.pending.is_none(), Button::new(t.get("Sign out", "Выйти"))).clicked() {
+                    if ui
+                        .add_enabled(
+                            self.pending.is_none(),
+                            Button::new(t.get("Sign out", "Выйти")),
+                        )
+                        .clicked()
+                    {
                         self.profile = None;
                         self.account = None;
                         self.cape_textures.clear();
                     }
                 });
-            } else {
-                hint(ui, t.get(
-                    "Direct changes require a Microsoft app ID approved for the Minecraft Java API.",
-                    "Для прямого применения нужен Client ID приложения Microsoft с доступом к API Minecraft Java.",
-                ));
-                ui.add_sized([ui.available_width(), 32.0], TextEdit::singleline(&mut self.client_id)
-                    .hint_text("Microsoft Application (client) ID").char_limit(36));
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.pending.is_none() && !self.client_id.trim().is_empty(), primary(t.get("Sign in with Microsoft", "Войти через Microsoft"))).clicked() {
-                        self.settings = false;
-                        self.save_settings();
-                        self.sign_in(context);
-                    }
-                    ui.hyperlink_to(t.get("Request API access", "Запросить доступ к API"), "https://aka.ms/mce-reviewappid");
-                });
+            } else if ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    primary(t.get("Sign in with Microsoft", "Войти через Microsoft")),
+                )
+                .clicked()
+            {
+                self.settings = false;
+                self.sign_in(context);
             }
             if let Some(library) = &self.library {
                 ui.separator();
@@ -716,7 +727,7 @@ impl App {
             };
             heading(ui, title, 23.0);
             if let Some(profile) = &self.profile {
-                hint(ui, format!("Minecraft Java · {}", profile.name));
+                hint(ui, &profile.name);
                 if profile.capes.is_empty() {
                     hint(
                         ui,
@@ -744,10 +755,13 @@ impl App {
                     }
                 });
             } else {
-                hint(ui, t.get(
-                    "Sign in with Microsoft to see capes from your Minecraft Java profile.",
-                    "Войдите через Microsoft, чтобы увидеть плащи своего профиля Minecraft Java.",
-                ));
+                hint(
+                    ui,
+                    t.get(
+                        "Sign in with Microsoft to see your capes.",
+                        "Войдите через Microsoft, чтобы увидеть свои плащи.",
+                    ),
+                );
                 if ui
                     .add_enabled(
                         self.pending.is_none(),
@@ -823,8 +837,8 @@ impl App {
                 22.0,
             );
             ui.label(t.get(
-                "Sign in to your licensed Java account in the browser.",
-                "Войдите в свой лицензионный аккаунт Java в браузере.",
+                "Sign in to your Minecraft account in the browser.",
+                "Войдите в свой аккаунт Minecraft в браузере.",
             ));
             if let Some(path) = &guide.skin_path {
                 ui.label(format!(
@@ -917,7 +931,7 @@ fn preset_card(
     if ui.is_rect_visible(rect) {
         let stage = egui::Rect::from_min_max(
             rect.min + vec2(6.0, 6.0),
-            rect.right_bottom() - vec2(6.0, 47.0),
+            rect.right_bottom() - vec2(6.0, 31.0),
         );
         let painter = ui.painter_at(rect);
         painter.rect_filled(stage, 5, TILE_STAGE);
@@ -936,18 +950,10 @@ fn preset_card(
         paint_card_text(
             &painter,
             rect.width() - 18.0,
-            rect.center_bottom() - vec2(0.0, 32.0),
+            rect.center_bottom() - vec2(0.0, 16.0),
             &preset.name,
             14.0,
             TEXT,
-        );
-        paint_card_text(
-            &painter,
-            rect.width() - 18.0,
-            rect.center_bottom() - vec2(0.0, 15.0),
-            t.model(preset.model),
-            11.5,
-            MUTED,
         );
     }
     response.on_hover_text(format!("{}\n{}", preset.name, t.cape(&preset.cape)))

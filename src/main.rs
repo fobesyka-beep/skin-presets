@@ -28,7 +28,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Skin Presets — Minecraft Java",
+        "Skin Presets — Minecraft",
         options,
         Box::new(|context| Ok(Box::new(App::new(&context.egui_ctx)))),
     )
@@ -197,7 +197,6 @@ struct App {
     texture_tx: mpsc::Sender<(String, Option<RgbaImage>)>,
     texture_rx: mpsc::Receiver<(String, Option<RgbaImage>)>,
     settings: bool,
-    client_id: String,
     cape_dialog: Option<CapeDialog>,
     website: Option<WebsiteGuide>,
     delete: bool,
@@ -229,22 +228,6 @@ impl App {
         let mut app = Self {
             text,
             system_russian,
-            client_id: library.as_ref().map_or_else(
-                || {
-                    option_env!("SKIN_PRESETS_CLIENT_ID")
-                        .unwrap_or_default()
-                        .to_owned()
-                },
-                |library| {
-                    if library.data.client_id.is_empty() {
-                        option_env!("SKIN_PRESETS_CLIENT_ID")
-                            .unwrap_or_default()
-                            .to_owned()
-                    } else {
-                        library.data.client_id.clone()
-                    }
-                },
-            ),
             library,
             draft: Draft::default(),
             editor_open: false,
@@ -483,16 +466,11 @@ impl App {
     }
 
     fn sign_in(&mut self, context: &egui::Context) {
-        if self.client_id.trim().is_empty() {
-            self.settings = true;
-            return;
-        }
-        let client_id = self.client_id.trim().to_owned();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_login = Some(cancel.clone());
         let russian = self.text.0;
         self.work(context, move || {
-            WorkResult::SignIn(Box::new(Account::sign_in(&client_id, &cancel, russian)))
+            WorkResult::SignIn(Box::new(Account::sign_in(&cancel, russian)))
         });
     }
 
@@ -527,10 +505,10 @@ impl App {
                 Ok((account, profile)) => {
                     self.account = Some(Arc::new(account));
                     self.profile = Some(profile);
-                    self.success(self.text.get(
-                        "Signed in to Minecraft Java.",
-                        "Выполнен вход в Minecraft Java.",
-                    ));
+                    self.success(
+                        self.text
+                            .get("Signed in to Minecraft.", "Выполнен вход в Minecraft."),
+                    );
                 }
                 Err(error) => self.fail(error.message(self.text.0)),
             },
@@ -538,12 +516,12 @@ impl App {
                 self.profile = Some(profile);
                 self.success(match kind {
                     UpdateKind::Preset => self.text.get(
-                        "Preset applied to Minecraft Java.",
-                        "Пресет применён к аккаунту Minecraft Java.",
+                        "Preset applied to your Minecraft profile.",
+                        "Пресет применён к профилю Minecraft.",
                     ),
                     UpdateKind::Cape => self.text.get(
-                        "Cape updated on Minecraft Java.",
-                        "Плащ в Minecraft Java обновлён.",
+                        "Cape updated in your Minecraft profile.",
+                        "Плащ в профиле Minecraft обновлён.",
                     ),
                     UpdateKind::Refresh => self.text.get(
                         "Minecraft profile refreshed.",
@@ -723,8 +701,7 @@ impl App {
     }
 
     fn save_settings(&mut self) {
-        if let Some(library) = &mut self.library {
-            library.data.client_id = self.client_id.trim().to_owned();
+        if let Some(library) = &self.library {
             if let Err(error) = library.save() {
                 self.fail(self.text.library_error(error));
             }

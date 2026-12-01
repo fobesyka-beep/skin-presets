@@ -85,7 +85,6 @@ pub struct LibraryData {
     version: u32,
     pub presets: Vec<Preset>,
     pub language: Language,
-    pub client_id: String,
 }
 
 impl Default for LibraryData {
@@ -94,7 +93,6 @@ impl Default for LibraryData {
             version: FORMAT_VERSION,
             presets: Vec::new(),
             language: Language::default(),
-            client_id: String::new(),
         }
     }
 }
@@ -432,7 +430,6 @@ mod tests {
         let bytes = skin(64, 32, [100, 50, 30, 255]);
         let mut library = Library::load_at(directory.path().to_path_buf()).unwrap();
         library.data.language = Language::Russian;
-        library.data.client_id = "desktop-id".into();
         let preset = library
             .upsert(
                 None,
@@ -449,7 +446,6 @@ mod tests {
 
         let library = Library::load_at(directory.path().to_path_buf()).unwrap();
         assert_eq!(library.data.language, Language::Russian);
-        assert_eq!(library.data.client_id, "desktop-id");
         assert_eq!(library.data.presets[0].name, "Лес");
         assert_eq!(library.data.presets[0].model, ArmModel::Slim);
         assert_eq!(
@@ -460,6 +456,24 @@ mod tests {
             }
         );
         assert_eq!(library.read_skin(&preset).unwrap(), bytes);
+    }
+
+    #[test]
+    fn ignores_legacy_client_id_when_resaving_library() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(LIBRARY_FILE);
+        fs::write(
+            &path,
+            br#"{"version":1,"language":"russian","client_id":"old-desktop-id"}"#,
+        )
+        .unwrap();
+
+        let library = Library::load_at(directory.path().to_path_buf()).unwrap();
+        assert_eq!(library.data.language, Language::Russian);
+        library.save().unwrap();
+
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(stored.get("client_id").is_none());
     }
 
     #[test]
