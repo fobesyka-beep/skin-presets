@@ -18,23 +18,9 @@ const TILE_STAGE: Color32 = Color32::from_rgb(25, 32, 36);
 const CARD_HEIGHT: f32 = 182.0;
 
 pub fn app_icon() -> IconData {
-    let size = 32_u32;
-    let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-    for y in 0..size {
-        for x in 0..size {
-            let rgba_pixel = match (x / 4, y / 4) {
-                (2..=5, 1) | (1..=6, 2..=6) => GREEN,
-                _ => DARK_GREEN,
-            };
-            let rgba_pixel = match (x / 4, y / 4) {
-                (2 | 5, 3) | (3..=4, 5) => DARK_GREEN,
-                _ => rgba_pixel,
-            };
-            rgba.extend_from_slice(&rgba_pixel.to_srgba_unmultiplied());
-        }
-    }
+    let size = 32;
     IconData {
-        rgba,
+        rgba: icon::rgba(size),
         width: size,
         height: size,
     }
