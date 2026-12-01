@@ -16,6 +16,12 @@ Skin and cape presets for Minecraft Java Edition on Windows 10/11 x64. The inter
 - **Preview.** Click a card to see the skin in 3D. Drag to rotate the model or double-click to open the editor.
 - **Presets.** Add a 64×64 or 64×32 PNG, choose the Steve or Alex model, and save. Choose **No cape** or a cape from your profile after signing in with Microsoft. You can also change the cape separately.
 
+## Скриншоты / Screenshots
+
+![Библиотека скинов с 3D-предпросмотром / Skin library with a 3D preview](docs/screenshots/skin-library.png)
+
+![Редактор пресета / Preset editor](docs/screenshots/preset-editor.png)
+
 ## Применение к аккаунту
 
 По умолчанию «Применить на Minecraft.net» подготавливает PNG и показывает настройки модели и плаща. Кнопка открытия сайта копирует путь к PNG. Вставьте его в диалог загрузки скина на сайте, выберите модель и наденьте плащ из своего аккаунта.
