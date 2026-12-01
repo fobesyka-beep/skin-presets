@@ -190,15 +190,7 @@ impl Library {
         let cape = cape.normalized()?;
         validate_skin(skin)?;
 
-        let edit_index = id
-            .map(|id| {
-                self.data
-                    .presets
-                    .iter()
-                    .position(|preset| preset.id == id)
-                    .ok_or(LibraryError::MissingPreset)
-            })
-            .transpose()?;
+        let edit_index = id.map(|id| self.preset_index(id)).transpose()?;
         let previous = edit_index.map(|index| self.data.presets[index].clone());
         let unchanged_file = previous
             .as_ref()
@@ -237,19 +229,44 @@ impl Library {
         Ok(preset)
     }
 
+    pub fn move_preset(
+        &mut self,
+        id: &str,
+        target_id: &str,
+        after: bool,
+    ) -> Result<(), LibraryError> {
+        let source = self.preset_index(id)?;
+        let insertion_point = self.preset_index(target_id)? + usize::from(after);
+        // Removing the source shifts later insertion points left.
+        let destination = insertion_point - usize::from(source < insertion_point);
+        if destination == source {
+            return Ok(());
+        }
+
+        let mut data = self.data.clone();
+        let preset = data.presets.remove(source);
+        data.presets.insert(destination, preset);
+        self.write_data(&data)?;
+        self.data = data;
+        Ok(())
+    }
+
     pub fn remove(&mut self, id: &str) -> Result<(), LibraryError> {
-        let index = self
-            .data
-            .presets
-            .iter()
-            .position(|preset| preset.id == id)
-            .ok_or(LibraryError::MissingPreset)?;
+        let index = self.preset_index(id)?;
         let mut data = self.data.clone();
         let removed = data.presets.remove(index);
         self.write_data(&data)?;
         self.data = data;
         self.remove_unused_skin(&removed);
         Ok(())
+    }
+
+    fn preset_index(&self, id: &str) -> Result<usize, LibraryError> {
+        self.data
+            .presets
+            .iter()
+            .position(|preset| preset.id == id)
+            .ok_or(LibraryError::MissingPreset)
     }
 
     fn write_data(&self, data: &LibraryData) -> Result<(), LibraryError> {
@@ -474,6 +491,58 @@ mod tests {
 
         let stored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert!(stored.get("client_id").is_none());
+    }
+
+    #[test]
+    fn persists_moves_before_and_after_other_presets() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::load_at(directory.path().to_path_buf()).unwrap();
+        let bytes = skin(64, 64, [20, 30, 100, 255]);
+        let [first, second, third] = ["First", "Second", "Third"].map(|name| {
+            library
+                .upsert(None, name, &bytes, ArmModel::Classic, CapeChoice::Keep)
+                .unwrap()
+        });
+
+        library.move_preset(&first.id, &third.id, true).unwrap();
+        assert_eq!(
+            library.data.presets,
+            vec![second.clone(), third.clone(), first.clone()]
+        );
+        library.move_preset(&third.id, &second.id, false).unwrap();
+        drop(library);
+
+        let reopened = Library::load_at(directory.path().to_path_buf()).unwrap();
+        assert_eq!(reopened.data.presets, vec![third, second, first]);
+    }
+
+    #[test]
+    fn validates_move_ids_and_skips_an_unchanged_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut library = Library::load_at(directory.path().to_path_buf()).unwrap();
+        let bytes = skin(64, 64, [20, 30, 100, 255]);
+        let [first, second] = ["First", "Second"].map(|name| {
+            library
+                .upsert(None, name, &bytes, ArmModel::Classic, CapeChoice::Keep)
+                .unwrap()
+        });
+
+        // Make a metadata write fail so the successful no-op moves prove they skip it.
+        let metadata = directory.path().join(LIBRARY_FILE);
+        fs::remove_file(&metadata).unwrap();
+        fs::create_dir(&metadata).unwrap();
+        library.move_preset(&first.id, &second.id, false).unwrap();
+        library.move_preset(&second.id, &second.id, true).unwrap();
+        assert!(matches!(
+            library.move_preset(&first.id, "missing", true),
+            Err(LibraryError::MissingPreset)
+        ));
+        assert!(matches!(
+            library.move_preset("missing", &second.id, true),
+            Err(LibraryError::MissingPreset)
+        ));
+        assert!(library.move_preset(&first.id, &second.id, true).is_err());
+        assert_eq!(library.data.presets, vec![first, second]);
     }
 
     #[test]

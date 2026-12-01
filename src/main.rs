@@ -194,7 +194,7 @@ struct App {
     profile: Option<Profile>,
     pending: Option<Receiver<WorkResult>>,
     cancel_login: Option<Arc<AtomicBool>>,
-    cape_textures: HashMap<String, Option<RgbaImage>>,
+    profile_textures: HashMap<String, Option<RgbaImage>>,
     texture_tx: mpsc::Sender<(String, Option<RgbaImage>)>,
     texture_rx: mpsc::Receiver<(String, Option<RgbaImage>)>,
     settings: bool,
@@ -240,7 +240,7 @@ impl App {
             profile: None,
             pending: None,
             cancel_login: None,
-            cape_textures: HashMap::new(),
+            profile_textures: HashMap::new(),
             texture_tx,
             texture_rx,
             settings: false,
@@ -477,7 +477,9 @@ impl App {
 
     fn poll_work(&mut self) {
         while let Ok((url, image)) = self.texture_rx.try_recv() {
-            self.cape_textures.insert(url, image);
+            if let Some(slot @ None) = self.profile_textures.get_mut(&url) {
+                *slot = image;
+            }
         }
         let Some(pending) = self.pending.as_ref() else {
             return;
@@ -515,6 +517,9 @@ impl App {
             },
             WorkResult::Update(Ok(profile), kind) => {
                 self.profile = Some(profile);
+                if matches!(kind, UpdateKind::Refresh) {
+                    self.profile_textures.retain(|_, image| image.is_some());
+                }
                 self.success(match kind {
                     UpdateKind::Preset => self.text.get(
                         "Preset applied to your Minecraft profile.",
@@ -549,12 +554,7 @@ impl App {
         let Some(account) = self.account.clone() else {
             return;
         };
-        let Some(skin) = self.profile.as_ref().and_then(|profile| {
-            profile
-                .skins
-                .iter()
-                .find(|skin| skin.state.eq_ignore_ascii_case("active"))
-        }) else {
+        let Some(skin) = self.active_profile_skin() else {
             self.fail(self.text.get(
                 "Choose a local PNG for this profile.",
                 "Выберите локальный PNG для этого профиля.",
@@ -601,6 +601,26 @@ impl App {
         self.profile.as_ref().map_or(&[], |profile| &profile.capes)
     }
 
+    fn active_profile_skin(&self) -> Option<&account::Skin> {
+        self.profile
+            .as_ref()?
+            .skins
+            .iter()
+            .find(|skin| skin.state.eq_ignore_ascii_case("active"))
+    }
+
+    fn header_skin(&mut self, context: &egui::Context) -> Option<&RgbaImage> {
+        if let Some(url) = self.active_profile_skin().map(|skin| skin.url.clone()) {
+            self.schedule_texture(context, &url);
+            if let Some(Some(skin)) = self.profile_textures.get(&url)
+                && matches!(skin.dimensions(), (64, 64) | (64, 32))
+            {
+                return Some(skin);
+            }
+        }
+        self.draft.skin.as_ref().map(|skin| &skin.image)
+    }
+
     fn cape_url(&self, choice: &CapeChoice) -> Option<String> {
         let id = self.cape_id(choice).ok().flatten()?;
         self.account_capes()
@@ -609,14 +629,15 @@ impl App {
             .map(|cape| cape.url.clone())
     }
 
-    fn schedule_texture(&mut self, context: &egui::Context, url: String) {
+    fn schedule_texture(&mut self, context: &egui::Context, url: &str) {
         let Some(account) = self.account.clone() else {
             return;
         };
-        if self.cape_textures.contains_key(&url) {
+        if self.profile_textures.contains_key(url) {
             return;
         }
-        self.cape_textures.insert(url.clone(), None);
+        let url = url.to_owned();
+        self.profile_textures.insert(url.clone(), None);
         let send = self.texture_tx.clone();
         let context = context.clone();
         std::thread::spawn(move || {

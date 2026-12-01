@@ -17,6 +17,8 @@ const ERROR: Color32 = Color32::from_rgb(255, 169, 150);
 const TILE_STAGE: Color32 = Color32::from_rgb(25, 32, 36);
 const CARD_HEIGHT: f32 = 182.0;
 
+struct PresetDrag(String);
+
 pub fn app_icon() -> IconData {
     let size = 32;
     IconData {
@@ -27,6 +29,7 @@ pub fn app_icon() -> IconData {
 }
 
 pub fn set_style(context: &egui::Context) {
+    context.set_theme(egui::Theme::Dark);
     let mut style = (*context.style()).clone();
     style.spacing.item_spacing = vec2(9.0, 9.0);
     style.spacing.button_padding = vec2(11.0, 7.0);
@@ -83,8 +86,13 @@ fn container() -> Frame {
         .inner_margin(Margin::same(14))
 }
 
-fn brand_icon(ui: &mut Ui) {
+fn header_icon(ui: &mut Ui, skin: Option<&RgbaImage>) {
     let (area, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+    if let Some(skin) = skin {
+        preview::paint_head(ui.painter(), area, Some(skin));
+        return;
+    }
+
     ui.painter().rect_filled(area, 8, DARK_GREEN);
     let p = area.min + vec2(6.0, 6.0);
     let dims = 4.0;
@@ -116,7 +124,7 @@ impl App {
             )
             .show(context, |ui| {
                 ui.horizontal(|ui| {
-                    brand_icon(ui);
+                    header_icon(ui, self.header_skin(context));
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         heading(ui, "Skin Presets", 21.0);
@@ -264,9 +272,11 @@ impl App {
         let card_width = (width - spacing * (columns - 1) as f32) / columns as f32;
         let rows = presets.len().div_ceil(columns);
         let mut chosen = None;
+        let mut reorder = None;
         let grid_height = (ui.available_height() - 61.0).max(92.0);
         ScrollArea::vertical()
             .id_salt("preset cards")
+            .drag_to_scroll(false)
             .auto_shrink([false, false])
             .max_height(grid_height)
             .show_rows(ui, CARD_HEIGHT, rows, |ui, visible_rows| {
@@ -278,10 +288,16 @@ impl App {
                             let selected = self.draft.id.as_deref() == Some(preset.id.as_str());
                             let image = self.thumbnail(preset);
                             let response = ui
-                                .add_enabled_ui(ready, |ui| {
-                                    preset_card(ui, t, preset, image, card_width, selected)
+                                .push_id(&preset.id, |ui| {
+                                    ui.add_enabled_ui(ready, |ui| {
+                                        preset_card(ui, t, preset, image, card_width, selected)
+                                    })
+                                    .inner
                                 })
                                 .inner;
+                            if ready && let Some(drop) = preset_drop(ui, &response, &preset.id) {
+                                reorder = Some(drop);
+                            }
                             if response.double_clicked() || response.clicked() {
                                 chosen = Some((preset.clone(), response.double_clicked()));
                             }
@@ -289,6 +305,12 @@ impl App {
                     });
                 }
             });
+        if let Some((source, target, after)) = reorder
+            && let Some(library) = &mut self.library
+            && let Err(error) = library.move_preset(&source, &target, after)
+        {
+            self.fail(t.library_error(error));
+        }
         if let Some((preset, edit)) = chosen {
             if self.draft.id.as_deref() != Some(preset.id.as_str()) {
                 self.notice = None;
@@ -399,11 +421,11 @@ impl App {
         let t = self.text;
         let url = self.cape_url(&self.draft.cape);
         if let Some(url) = &url {
-            self.schedule_texture(ui.ctx(), url.clone());
+            self.schedule_texture(ui.ctx(), url);
         }
         let cape = url
             .as_ref()
-            .and_then(|url| self.cape_textures.get(url))
+            .and_then(|url| self.profile_textures.get(url))
             .and_then(Option::as_ref);
         let skin = self.draft.skin.as_ref().map(|skin| &skin.image);
         let height = (ui.available_height() - 231.0).clamp(190.0, 538.0);
@@ -668,7 +690,7 @@ impl App {
                     {
                         self.profile = None;
                         self.account = None;
-                        self.cape_textures.clear();
+                        self.profile_textures.clear();
                     }
                 });
             } else if ui
@@ -772,7 +794,7 @@ impl App {
                         t,
                         self.account_capes(),
                         &mut dialog.choice,
-                        &self.cape_textures,
+                        &self.profile_textures,
                     );
                 });
             ui.separator();
@@ -794,7 +816,7 @@ impl App {
             });
         });
         for url in visible_textures {
-            self.schedule_texture(context, url);
+            self.schedule_texture(context, &url);
         }
         if confirm {
             match dialog.target {
@@ -911,6 +933,7 @@ fn preset_card(
         Button::new(RichText::new(&preset.name).color(Color32::TRANSPARENT))
             .min_size(vec2(width, CARD_HEIGHT))
             .truncate()
+            .sense(Sense::click_and_drag())
             .selected(selected),
     );
     let rect = response.rect;
@@ -942,7 +965,35 @@ fn preset_card(
             TEXT,
         );
     }
-    response.on_hover_text(format!("{}\n{}", preset.name, t.cape(&preset.cape)))
+    response
+        .on_hover_cursor(egui::CursorIcon::Grab)
+        .on_hover_text(format!("{}\n{}", preset.name, t.cape(&preset.cape)))
+}
+
+fn preset_drop(ui: &Ui, response: &egui::Response, id: &str) -> Option<(String, String, bool)> {
+    let button = egui::PointerButton::Primary;
+    if response.drag_started_by(button) {
+        response.dnd_set_drag_payload(PresetDrag(id.to_owned()));
+    }
+
+    let source = response.dnd_hover_payload::<PresetDrag>()?;
+    if source.0 == id {
+        return None;
+    }
+    let pointer = ui.ctx().pointer_interact_pos()?;
+    let card = response.rect;
+    let after = pointer.x > card.center().x;
+    let x = if after { card.right() } else { card.left() };
+    ui.painter().vline(
+        x,
+        card.top() + 4.0..=card.bottom() - 4.0,
+        Stroke::new(3.0_f32, GREEN),
+    );
+    if ui.input(|input| input.pointer.button_released(button)) {
+        let source = response.dnd_release_payload::<PresetDrag>()?;
+        return Some((source.0.clone(), id.to_owned(), after));
+    }
+    None
 }
 
 fn paint_card_text(

@@ -1,8 +1,12 @@
 use std::f32::consts::{PI, TAU};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
+use eframe::egui::cache::{ComputerMut, FrameCache};
+use eframe::egui::epaint::{mutex::RwLock, textures::TextureManager};
 use eframe::egui::{
-    self, Color32, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
-    pos2, vec2,
+    self, Color32, ColorImage, CursorIcon, Mesh, Painter, Pos2, Rect, Sense, Shape, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 use image::RgbaImage;
 
@@ -11,6 +15,7 @@ const DEFAULT_PITCH: f32 = 0.19;
 const STAGE: Color32 = Color32::from_rgb(24, 29, 34);
 const BORDER: Color32 = Color32::from_rgb(48, 59, 66);
 const CAPE_SIZE: [u32; 3] = [10, 16, 1];
+const MODEL_CANVAS: [usize; 2] = [22, 36];
 
 pub struct SkinPreview {
     yaw: f32,
@@ -35,6 +40,11 @@ impl SkinPreview {
         *self = Self::default();
     }
 
+    fn rotate_with_pointer(&mut self, movement: Vec2) {
+        self.yaw = (self.yaw + movement.x * 0.012).rem_euclid(TAU);
+        self.pitch = (self.pitch + movement.y * 0.009).clamp(-0.55, 0.72);
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -50,8 +60,7 @@ impl SkinPreview {
         }
         if response.dragged() {
             let movement = ui.input(|input| input.pointer.delta());
-            self.yaw = (self.yaw + movement.x * 0.012).rem_euclid(TAU);
-            self.pitch = (self.pitch - movement.y * 0.009).clamp(-0.55, 0.72);
+            self.rotate_with_pointer(movement);
         }
         let cursor = if response.dragged() {
             CursorIcon::Grabbing
@@ -65,8 +74,13 @@ impl SkinPreview {
             let center = rect.center() - vec2(0.0, scale * 0.7);
             let floor = center + vec2(0.0, scale * 16.5);
             paint_stage(&painter, rect, center, floor, scale);
-            let camera = Camera::new(self.yaw, self.pitch, center, scale);
-            paint_model(&painter, camera, valid_skin(skin), cape, slim);
+            let view = ModelView {
+                yaw: self.yaw,
+                pitch: self.pitch,
+                center,
+                scale,
+            };
+            paint_model(&painter, view, valid_skin(skin), cape, slim);
             painter.rect_stroke(rect, 12.0, Stroke::new(1.0_f32, BORDER), StrokeKind::Inside);
         }
 
@@ -80,10 +94,15 @@ pub fn paint_skin_thumbnail(painter: &Painter, rect: Rect, skin: &RgbaImage, sli
     }
 
     let scale = (rect.height() / 36.0).min(rect.width() / 21.0);
-    let camera = Camera::new(DEFAULT_YAW, DEFAULT_PITCH, rect.center(), scale);
+    let view = ModelView {
+        yaw: DEFAULT_YAW,
+        pitch: DEFAULT_PITCH,
+        center: rect.center(),
+        scale,
+    };
     paint_model(
         &painter.with_clip_rect(rect),
-        camera,
+        view,
         valid_skin(Some(skin)),
         None,
         slim,
@@ -147,7 +166,7 @@ pub fn paint_cape(painter: &Painter, rect: Rect, cape: Option<&RgbaImage>) {
                 display_rect.right_top(),
                 display_rect.left_bottom(),
             ],
-            depth: 0.0,
+            depths: [0.0; 3],
             light: 1.0,
         },
     );
@@ -302,11 +321,12 @@ impl Side {
                 (right, top, back),
                 (right, bottom, front),
             ),
-            Self::Top => ((left, top, front), (right, top, front), (left, top, back)),
+            // Minecraft's horizontal faces start on the back edge of the cuboid.
+            Self::Top => ((left, top, back), (right, top, back), (left, top, front)),
             Self::Bottom => (
-                (left, bottom, front),
-                (right, bottom, front),
                 (left, bottom, back),
+                (right, bottom, back),
+                (left, bottom, front),
             ),
         };
         [start, right, down].map(|(x, y, z)| Point::new(x, y, z))
@@ -453,7 +473,7 @@ struct ModelFace<'a> {
     pixels: FacePixels,
     texture: Texture<'a>,
     corners: [Pos2; 3],
-    depth: f32,
+    depths: [f32; 3],
     light: f32,
 }
 
@@ -486,7 +506,8 @@ impl<'a> Model<'a> {
                 normal = tilt_cape(normal, 0.0, 0.0);
             }
             let direction = self.camera.rotate(normal);
-            if direction.z <= 0.001 {
+            let double_sided = matches!(texture, Texture::Skin(_, false) | Texture::Cape(..));
+            if direction.z.abs() <= 0.001 || (!double_sided && direction.z < 0.0) {
                 continue;
             }
 
@@ -500,7 +521,6 @@ impl<'a> Model<'a> {
                     .rotate(Point::new(point.x, point.y - 16.0, point.z))
             });
             let [start, right, down] = camera_points;
-            let depth = (right.z + down.z) * 0.5;
             let light = 0.80 + 0.19 * normal.y + 0.10 * direction.z - 0.07 * direction.x;
             self.faces.push(ModelFace {
                 side,
@@ -511,7 +531,7 @@ impl<'a> Model<'a> {
                 },
                 texture,
                 corners: [start, right, down].map(|point| self.camera.position(point)),
-                depth,
+                depths: [start.z, right.z, down.z],
                 light: light.clamp(0.54, 1.0),
             });
         }
@@ -527,15 +547,14 @@ fn tilt_cape(point: Point, y: f32, z: f32) -> Point {
     )
 }
 
-fn paint_model(
-    painter: &Painter,
+fn build_model<'a>(
     camera: Camera,
-    skin: Option<&RgbaImage>,
-    cape: Option<&RgbaImage>,
+    skin: Option<&'a RgbaImage>,
+    cape: Option<&'a RgbaImage>,
     slim: bool,
-) {
+) -> Vec<ModelFace<'a>> {
     let mut model = Model {
-        faces: Vec::with_capacity(40),
+        faces: Vec::with_capacity(60),
         camera,
         skin,
     };
@@ -613,14 +632,162 @@ fn paint_model(
         );
     }
 
-    model
-        .faces
-        .sort_by(|left, right| left.depth.total_cmp(&right.depth));
-    let mut mesh = Mesh::default();
-    for face in model.faces {
-        paint_face(&mut mesh, face);
+    model.faces
+}
+
+struct ModelView {
+    yaw: f32,
+    pitch: f32,
+    center: Pos2,
+    scale: f32,
+}
+
+#[derive(Clone, Copy)]
+struct SpriteRequest<'a> {
+    yaw: f32,
+    pitch: f32,
+    density: usize,
+    skin: Option<&'a RgbaImage>,
+    cape: Option<&'a RgbaImage>,
+    slim: bool,
+    textures: &'a Arc<RwLock<TextureManager>>,
+}
+
+impl Hash for SpriteRequest<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.yaw.to_bits().hash(state);
+        self.pitch.to_bits().hash(state);
+        self.density.hash(state);
+        self.slim.hash(state);
+        for texture in [self.skin, self.cape] {
+            texture
+                .map(|image| (image.dimensions(), image.as_raw()))
+                .hash(state);
+        }
     }
-    painter.add(Shape::mesh(mesh));
+}
+
+#[derive(Default)]
+struct RenderSprite;
+
+impl ComputerMut<SpriteRequest<'_>, TextureHandle> for RenderSprite {
+    fn compute(&mut self, request: SpriteRequest<'_>) -> TextureHandle {
+        let size = MODEL_CANVAS.map(|dimension| dimension * request.density);
+        let center = pos2(size[0] as f32 * 0.5, size[1] as f32 * 0.5);
+        let camera = Camera::new(request.yaw, request.pitch, center, request.density as f32);
+        let faces = build_model(camera, request.skin, request.cape, request.slim);
+        let image = rasterize_model(size, &faces);
+        let id = request.textures.write().alloc(
+            "skin model".to_owned(),
+            image.into(),
+            TextureOptions::NEAREST,
+        );
+        TextureHandle::new(Arc::clone(request.textures), id)
+    }
+}
+
+fn paint_model(
+    painter: &Painter,
+    view: ModelView,
+    skin: Option<&RgbaImage>,
+    cape: Option<&RgbaImage>,
+    slim: bool,
+) {
+    let ctx = painter.ctx();
+    // The texture manager is independent of egui memory, which is held while the cache computes.
+    let textures = ctx.tex_manager();
+    let request = SpriteRequest {
+        yaw: view.yaw,
+        pitch: view.pitch,
+        density: (view.scale * ctx.pixels_per_point())
+            .ceil()
+            .clamp(4.0, 24.0) as usize,
+        skin,
+        cape,
+        slim,
+        textures: &textures,
+    };
+    let texture = ctx.memory_mut(|memory| {
+        memory
+            .caches
+            .cache::<FrameCache<TextureHandle, RenderSprite>>()
+            .get(request)
+    });
+    let size = vec2(MODEL_CANVAS[0] as f32, MODEL_CANVAS[1] as f32) * view.scale;
+    painter.image(
+        texture.id(),
+        Rect::from_center_size(view.center, size),
+        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+fn rasterize_model(size: [usize; 2], faces: &[ModelFace<'_>]) -> ColorImage {
+    let mut image = ColorImage::new(size, Color32::TRANSPARENT);
+    let mut depth_buffer = vec![f32::NEG_INFINITY; image.pixels.len()];
+    let mut translucent = Vec::<(f32, usize, Color32)>::new();
+
+    for face in faces {
+        let [origin, right, down] = face.corners;
+        let horizontal = right - origin;
+        let vertical = down - origin;
+        let determinant = horizontal.x * vertical.y - horizontal.y * vertical.x;
+        if determinant.abs() < f32::EPSILON {
+            continue;
+        }
+        let far_corner = right + vertical;
+        let bounds = Rect::from_points(&[origin, right, down, far_corner]);
+        let columns = bounds.min.x.floor() as usize..(bounds.max.x.ceil() as usize).min(size[0]);
+        let rows = bounds.min.y.floor() as usize..(bounds.max.y.ceil() as usize).min(size[1]);
+        let [start_z, right_z, down_z] = face.depths;
+        let tex_width = face.pixels.width as usize;
+        let tex_height = face.pixels.height as usize;
+        let mut texels = Vec::with_capacity(tex_width * tex_height);
+        for y in 0..face.pixels.height {
+            for x in 0..face.pixels.width {
+                let rgba = face.texture.pixel(face.pixels, face.side, x, y);
+                texels.push(pixel_color(rgba, face.light));
+            }
+        }
+        if texels.iter().all(|color| color.a() == 0) {
+            continue;
+        }
+
+        for row in rows {
+            for column in columns.clone() {
+                let offset = pos2(column as f32 + 0.5, row as f32 + 0.5) - origin;
+                let u = (offset.x * vertical.y - offset.y * vertical.x) / determinant;
+                let v = (horizontal.x * offset.y - horizontal.y * offset.x) / determinant;
+                if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
+                    continue;
+                }
+
+                let tex_x = ((u * tex_width as f32) as usize).min(tex_width - 1);
+                let tex_y = ((v * tex_height as f32) as usize).min(tex_height - 1);
+                let color = texels[tex_y * tex_width + tex_x];
+                let depth = start_z + u * (right_z - start_z) + v * (down_z - start_z);
+                let index = row * size[0] + column;
+                match color.a() {
+                    0 => {}
+                    255 if depth >= depth_buffer[index] => {
+                        depth_buffer[index] = depth;
+                        image.pixels[index] = color;
+                    }
+                    255 => {}
+                    _ if depth >= depth_buffer[index] => translucent.push((depth, index, color)),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    translucent.sort_unstable_by(|left, right| left.0.total_cmp(&right.0));
+    for (depth, index, color) in translucent {
+        if depth >= depth_buffer[index] {
+            image.pixels[index] = image.pixels[index].blend(color);
+        }
+    }
+    image
 }
 
 fn paint_face(mesh: &mut Mesh, face: ModelFace<'_>) {
@@ -689,6 +856,199 @@ fn default_pixel(part: Part, side: Side, x: u32, y: u32) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_surface_facing_the_camera_follows_pointer_drag_on_both_axes() {
+        let project_front = |preview: &SkinPreview| {
+            let camera = Camera::new(preview.yaw, preview.pitch, Pos2::ZERO, 1.0);
+            camera.position(camera.rotate(Point::new(0.0, 0.0, 4.0)))
+        };
+
+        for drag in [vec2(16.0, 0.0), vec2(0.0, 16.0)] {
+            let mut preview = SkinPreview::default();
+            let before = project_front(&preview);
+            preview.rotate_with_pointer(drag);
+            let movement = project_front(&preview) - before;
+            assert!(
+                movement.dot(drag) > 0.0,
+                "point moved {movement:?} during drag {drag:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlapping_faces_resolve_depth_at_each_texel_and_respect_alpha() {
+        let base = RgbaImage::from_pixel(6, 1, image::Rgba([0, 0, 255, 255]));
+        let mut outer = RgbaImage::from_pixel(6, 1, image::Rgba([255, 0, 0, 255]));
+        outer.put_pixel(1, 0, image::Rgba([255, 0, 0, 128]));
+        outer.put_pixel(3, 0, image::Rgba([255, 0, 0, 0]));
+        outer.put_pixel(4, 0, image::Rgba([255, 0, 0, 128]));
+        let corners = [Pos2::ZERO, pos2(6.0, 0.0), pos2(0.0, 1.0)];
+        let pixels = FacePixels {
+            x: 0,
+            y: 0,
+            width: 6,
+            height: 1,
+            mirrored: false,
+        };
+        let base = ModelFace {
+            side: Side::Front,
+            texture: Texture::Skin(&base, true),
+            pixels,
+            corners,
+            depths: [3.0; 3],
+            light: 1.0,
+        };
+        let outer = ModelFace {
+            side: Side::Right,
+            texture: Texture::Skin(&outer, false),
+            pixels,
+            corners,
+            depths: [0.0, 6.0, 0.0],
+            light: 1.0,
+        };
+        let rendered = rasterize_model([6, 1], &[outer, base]);
+
+        let blue = Color32::BLUE;
+        let blended = blue.blend(Color32::from_rgba_unmultiplied(255, 0, 0, 128));
+        assert_eq!(
+            rendered.pixels,
+            [blue, blue, blue, blue, blended, Color32::RED]
+        );
+    }
+
+    #[test]
+    fn unchanged_thumbnail_does_not_render_and_upload_another_texture() {
+        let skin = RgbaImage::from_pixel(64, 64, image::Rgba([42, 181, 84, 255]));
+        let context = egui::Context::default();
+        let draw = |ctx: &egui::Context| {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(120.0, 130.0));
+            paint_skin_thumbnail(&painter, rect, &skin, true);
+        };
+
+        let first = context.run(egui::RawInput::default(), draw);
+        let texture_id = first
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Mesh(mesh) => Some(mesh.texture_id),
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            first
+                .textures_delta
+                .set
+                .iter()
+                .any(|(id, _)| *id == texture_id)
+        );
+        let repeat = context.run(egui::RawInput::default(), draw);
+        assert!(repeat.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, Shape::Mesh(mesh) if mesh.texture_id == texture_id)
+        }));
+        assert!(
+            repeat
+                .textures_delta
+                .set
+                .iter()
+                .all(|(id, _)| *id != texture_id)
+        );
+    }
+
+    #[test]
+    fn head_cap_uv_rows_go_from_back_to_brow_on_both_skin_layers() {
+        let camera = Camera::new(0.0, PI / 4.0, Pos2::ZERO, 1.0);
+        let skin = RgbaImage::new(64, 64);
+        let mut model = Model {
+            faces: Vec::new(),
+            camera,
+            skin: Some(&skin),
+        };
+        model.part(
+            Part::Head,
+            [Point::new(-4.0, 24.0, -4.0), Point::new(4.0, 32.0, 4.0)],
+            Atlas::new(0, 0, [8, 8, 8]),
+            Atlas::new(32, 0, [8, 8, 8]),
+        );
+
+        let top_faces: Vec<_> = model
+            .faces
+            .iter()
+            .filter(|face| face.side == Side::Top)
+            .collect();
+        assert_eq!(top_faces.len(), 2);
+        for (face, atlas_start) in top_faces.into_iter().zip([8, 40]) {
+            let [first_row, _, last_row] = face.corners;
+            assert_eq!(face.pixels.pixel(0, 0), (atlas_start, 0));
+            assert!(
+                first_row.y < last_row.y,
+                "the first texel row belongs by the back of the head"
+            );
+        }
+
+        let [first_row, _, last_row] =
+            Side::Bottom.corners(Point::new(-4.0, 24.0, -4.0), Point::new(4.0, 32.0, 4.0));
+        assert!(first_row.z < last_row.z);
+    }
+
+    #[test]
+    fn asymmetric_head_texels_match_the_six_minecraft_views_on_both_layers() {
+        // Atlas origins are literal here so a UV table regression does not change expectations.
+        let sides = [
+            (0.0, 0.0, (8, 8), false),
+            (PI, 0.0, (24, 8), false),
+            (PI / 2.0, 0.0, (0, 8), false),
+            (-PI / 2.0, 0.0, (16, 8), false),
+            (0.0, PI / 2.0, (8, 0), false),
+            (0.0, -PI / 2.0, (16, 0), true),
+        ];
+        let colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+        let corners = [(0, 0), (7, 0), (0, 7), (7, 7)];
+
+        for (yaw, pitch, (start_x, start_y), from_below) in sides {
+            for outer in [false, true] {
+                let mut skin = RgbaImage::new(64, 64);
+                let layer_offset = if outer { 32 } else { 0 };
+                for ((x, y), [r, g, b]) in corners.into_iter().zip(colors) {
+                    skin.put_pixel(
+                        start_x + layer_offset + x,
+                        start_y + y,
+                        image::Rgba([r, g, b, 255]),
+                    );
+                }
+
+                let mut model = Model {
+                    faces: Vec::new(),
+                    camera: Camera::new(yaw, pitch, pos2(20.0, 20.0), 4.0),
+                    skin: Some(&skin),
+                };
+                model.part(
+                    Part::Head,
+                    [Point::new(-4.0, 12.0, -4.0), Point::new(4.0, 20.0, 4.0)],
+                    Atlas::new(0, 0, [8, 8, 8]),
+                    Atlas::new(32, 0, [8, 8, 8]),
+                );
+                let preview = rasterize_model([40, 40], &model.faces);
+                let inset = if outer { 3 } else { 5 };
+                for ((x, y), expected) in corners.into_iter().zip(colors) {
+                    let screen_x = if x == 0 { inset } else { 39 - inset };
+                    let screen_y = if (y == 0) ^ from_below {
+                        inset
+                    } else {
+                        39 - inset
+                    };
+                    let pixel = preview.pixels[screen_y * 40 + screen_x];
+                    let enabled = [pixel.r(), pixel.g(), pixel.b()].map(|channel| channel > 0);
+                    assert_eq!(
+                        enabled,
+                        expected.map(|channel| channel > 0),
+                        "UV ({start_x},{start_y}), outer {outer}, corner ({x},{y})"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn legacy_limbs_reverse_each_face_and_exchange_the_sides() {
