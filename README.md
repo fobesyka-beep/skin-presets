@@ -15,6 +15,7 @@ Skin and cape presets for Minecraft Java Edition on Windows 10/11 x64. The inter
 
 - **Preview.** Click a card to see the skin in 3D. Drag to rotate the model or double-click to open the editor.
 - **Presets.** Add a 64×64 or 64×32 PNG, choose the Steve or Alex model, and save. Choose **No cape** or a cape from your profile after signing in with Microsoft. You can also change the cape separately.
+- **Account.** Microsoft sign-in is restored after restarting the app. Use **Sign out** in Settings to remove the saved sign-in.
 
 ## Скриншоты / Screenshots
 
@@ -28,7 +29,7 @@ Skin and cape presets for Minecraft Java Edition on Windows 10/11 x64. The inter
 
 Для применения прямо из приложения нажмите «Войти через Microsoft» и выберите аккаунт с Minecraft Java Edition. Одобренный Mojang App ID уже встроен. После входа доступны плащи аккаунта, применение пресета и отдельная смена плаща.
 
-Пресеты и копии PNG хранятся в `%LOCALAPPDATA%\Skin Presets`. В настройках отображается точный путь. Сеанс Microsoft хранится в памяти до выхода из программы.
+Пресеты и копии PNG хранятся в `%LOCALAPPDATA%\Skin Presets`. В настройках отображается точный путь. Windows шифрует данные для восстановления входа Microsoft. Кнопка «Выйти» в настройках удаляет сохранённый вход.
 
 ## Сборка из исходников
 

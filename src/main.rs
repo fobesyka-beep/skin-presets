@@ -4,6 +4,7 @@ mod account;
 mod icon;
 mod library;
 mod preview;
+mod session;
 mod ui;
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use eframe::egui;
 use image::RgbaImage;
 use library::{ArmModel, CapeChoice, Language, Library, LibraryError, Preset};
 use preview::SkinPreview;
+use sha2::{Digest, Sha256};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -169,6 +171,13 @@ enum Notice {
     Error(String),
 }
 
+#[derive(PartialEq, Eq)]
+enum SavedSession {
+    Missing,
+    Stored([u8; 32]),
+    Unavailable,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CapeTarget {
     Preset,
@@ -194,6 +203,8 @@ struct App {
     profile: Option<Profile>,
     pending: Option<Receiver<WorkResult>>,
     cancel_login: Option<Arc<AtomicBool>>,
+    restoring_session: bool,
+    saved_session: SavedSession,
     profile_textures: HashMap<String, Option<RgbaImage>>,
     texture_tx: mpsc::Sender<(String, Option<RgbaImage>)>,
     texture_rx: mpsc::Receiver<(String, Option<RgbaImage>)>,
@@ -240,6 +251,8 @@ impl App {
             profile: None,
             pending: None,
             cancel_login: None,
+            restoring_session: false,
+            saved_session: SavedSession::Missing,
             profile_textures: HashMap::new(),
             texture_tx,
             texture_rx,
@@ -258,6 +271,7 @@ impl App {
         {
             app.select_preset(preset);
         }
+        app.restore_session(context);
         app
     }
 
@@ -467,12 +481,101 @@ impl App {
     }
 
     fn sign_in(&mut self, context: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        if matches!(self.saved_session, SavedSession::Stored(_)) {
+            self.restore_session(context);
+            return;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_login = Some(cancel.clone());
         let russian = self.text.0;
         self.work(context, move || {
             WorkResult::SignIn(Box::new(Account::sign_in(&cancel, russian)))
         });
+    }
+
+    fn account_button_label(&self) -> &'static str {
+        if matches!(self.saved_session, SavedSession::Stored(_)) {
+            self.text.get("Reconnect", "Восстановить вход")
+        } else {
+            self.text
+                .get("Sign in with Microsoft", "Войти через Microsoft")
+        }
+    }
+
+    fn can_edit_library(&self) -> bool {
+        self.pending.is_none() || self.restoring_session
+    }
+
+    fn restore_session(&mut self, context: &egui::Context) {
+        let Some(library) = &self.library else {
+            return;
+        };
+        match session::load(library.root()) {
+            Ok(Some(token)) => {
+                self.saved_session = SavedSession::Stored(Sha256::digest(&token).into());
+                self.restoring_session = true;
+                self.work(context, move || {
+                    WorkResult::SignIn(Box::new(Account::restore(token)))
+                });
+            }
+            Ok(None) => self.saved_session = SavedSession::Missing,
+            Err(_) => {
+                self.saved_session = SavedSession::Unavailable;
+                self.fail(self.text.get(
+                    "Could not read the saved Microsoft sign-in.",
+                    "Не удалось восстановить сохранённый вход Microsoft.",
+                ));
+            }
+        }
+    }
+
+    fn remember_session(&mut self, token: &str) {
+        if !cfg!(windows) {
+            return;
+        }
+        let saved = SavedSession::Stored(Sha256::digest(token).into());
+        if self.saved_session == saved {
+            return;
+        }
+        if let Some(library) = &self.library
+            && session::save(library.root(), token).is_ok()
+        {
+            self.saved_session = saved;
+        } else {
+            self.fail(self.text.get(
+                "Could not save your Microsoft sign-in on this PC.",
+                "Не удалось сохранить вход Microsoft на этом компьютере.",
+            ));
+        }
+    }
+
+    fn sign_out(&mut self) {
+        self.profile = None;
+        self.account = None;
+        self.profile_textures.clear();
+        if let Some(library) = &self.library
+            && session::clear(library.root()).is_err()
+        {
+            self.saved_session = SavedSession::Unavailable;
+            self.fail(self.text.get(
+                "Could not remove the saved Microsoft sign-in. Try again.",
+                "Не удалось удалить сохранённый вход Microsoft. Попробуйте ещё раз.",
+            ));
+        } else {
+            self.saved_session = SavedSession::Missing;
+        }
+    }
+
+    fn account_failed(&mut self, error: AccountError) {
+        self.fail(error.message(self.text.0));
+        if error.requires_sign_in() {
+            self.sign_out();
+        } else if let Some(token) = error.rotated_refresh_token() {
+            self.remember_session(token);
+        }
     }
 
     fn poll_work(&mut self) {
@@ -490,6 +593,7 @@ impl App {
             Err(TryRecvError::Disconnected) => {
                 self.pending = None;
                 self.cancel_login = None;
+                self.restoring_session = false;
                 self.fail(self.text.get(
                     "The account request stopped. Try again.",
                     "Запрос к аккаунту прервался. Повторите попытку.",
@@ -498,6 +602,7 @@ impl App {
             }
         };
         self.pending = None;
+        let restoring = std::mem::take(&mut self.restoring_session);
         let cancelled = self
             .cancel_login
             .take()
@@ -506,14 +611,22 @@ impl App {
             WorkResult::SignIn(_) if cancelled => {}
             WorkResult::SignIn(result) => match *result {
                 Ok((account, profile)) => {
+                    let can_remember = account.refresh_token().is_some();
                     self.account = Some(Arc::new(account));
                     self.profile = Some(profile);
-                    self.success(
-                        self.text
-                            .get("Signed in to Minecraft.", "Выполнен вход в Minecraft."),
-                    );
+                    if cfg!(windows) && !can_remember {
+                        self.fail(self.text.get(
+                            "Signed in, but Microsoft did not provide a session that can be saved.",
+                            "Вход выполнен, но Microsoft не разрешила сохранить сеанс.",
+                        ));
+                    } else if !restoring {
+                        self.success(
+                            self.text
+                                .get("Signed in to Minecraft.", "Выполнен вход в Minecraft."),
+                        );
+                    }
                 }
-                Err(error) => self.fail(error.message(self.text.0)),
+                Err(error) => self.account_failed(error),
             },
             WorkResult::Update(Ok(profile), kind) => {
                 self.profile = Some(profile);
@@ -535,7 +648,7 @@ impl App {
                     ),
                 });
             }
-            WorkResult::Update(Err(error), _) => self.fail(error.message(self.text.0)),
+            WorkResult::Update(Err(error), _) => self.account_failed(error),
             WorkResult::Import(result, model) => match result {
                 Ok(skin) => {
                     if self.draft.name.trim().is_empty() {
@@ -547,6 +660,13 @@ impl App {
                 }
                 Err(error) => self.fail(error),
             },
+        }
+        if let Some(token) = self
+            .account
+            .as_ref()
+            .and_then(|account| account.refresh_token())
+        {
+            self.remember_session(&token);
         }
     }
 
@@ -735,7 +855,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_work();
-        if self.pending.is_none()
+        if self.can_edit_library()
             && !self.settings
             && self.cape_dialog.is_none()
             && self.website.is_none()

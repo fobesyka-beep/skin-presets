@@ -152,7 +152,10 @@ impl App {
                                 self.settings = true;
                             }
                         } else if ui
-                            .button(t.get("Sign in with Microsoft", "Войти через Microsoft"))
+                            .add_enabled(
+                                self.pending.is_none(),
+                                Button::new(self.account_button_label()),
+                            )
                             .clicked()
                         {
                             self.sign_in(context);
@@ -177,6 +180,11 @@ impl App {
                                     t.get(
                                         "Complete sign-in in your browser.",
                                         "Завершите вход в браузере.",
+                                    )
+                                } else if self.restoring_session {
+                                    t.get(
+                                        "Restoring Microsoft sign-in…",
+                                        "Восстанавливаем вход Microsoft…",
                                     )
                                 } else {
                                     t.get(
@@ -227,7 +235,7 @@ impl App {
 
     fn draw_library(&mut self, ui: &mut Ui) {
         let t = self.text;
-        let ready = self.pending.is_none();
+        let ready = self.can_edit_library();
         let presets = self
             .library
             .as_ref()
@@ -330,7 +338,10 @@ impl App {
                 self.editor_open = true;
             }
             if ui
-                .add_enabled(self.can_save_preset(), primary(self.apply_label()))
+                .add_enabled(
+                    self.pending.is_none() && self.can_save_preset(),
+                    primary(self.apply_label()),
+                )
                 .clicked()
             {
                 self.apply_preset(ui.ctx());
@@ -339,7 +350,7 @@ impl App {
     }
 
     fn can_save_preset(&self) -> bool {
-        self.pending.is_none()
+        self.can_edit_library()
             && self.library.is_some()
             && self.draft.skin.is_some()
             && self.draft.cape.is_explicit()
@@ -360,7 +371,7 @@ impl App {
         let new = self.draft.id.is_none();
         if ui
             .add_enabled(
-                self.pending.is_none(),
+                self.can_edit_library(),
                 Button::new(t.get("‹ Skin library", "‹ Библиотека скинов")),
             )
             .clicked()
@@ -397,7 +408,7 @@ impl App {
             }
             if ui
                 .add_enabled(
-                    enabled,
+                    enabled && self.pending.is_none(),
                     Button::new(self.apply_label()).min_size(vec2(0.0, 34.0)),
                 )
                 .clicked()
@@ -407,7 +418,7 @@ impl App {
             if !new
                 && ui
                     .add_enabled(
-                        self.pending.is_none(),
+                        self.can_edit_library(),
                         Button::new(RichText::new(t.get("Delete", "Удалить")).color(ERROR)),
                     )
                     .clicked()
@@ -491,7 +502,7 @@ impl App {
 
     fn draw_fields(&mut self, ui: &mut Ui) {
         let t = self.text;
-        let enabled = self.pending.is_none();
+        let enabled = self.can_edit_library();
         container().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(enabled, |ui| {
@@ -666,7 +677,9 @@ impl App {
             heading(ui, t.get("Minecraft account", "Аккаунт Minecraft"), 16.0);
             if let Some(profile) = &self.profile {
                 ui.label(RichText::new(&profile.name).color(GREEN).strong());
-                ui.horizontal(|ui| {
+            }
+            ui.horizontal_wrapped(|ui| {
+                if let Some(account) = self.account.clone() {
                     if ui
                         .add_enabled(
                             self.pending.is_none(),
@@ -674,35 +687,30 @@ impl App {
                         )
                         .clicked()
                     {
-                        if let Some(account) = self.account.clone() {
-                            self.settings = false;
-                            self.work(context, move || {
-                                WorkResult::Update(account.profile(), UpdateKind::Refresh)
-                            });
-                        }
+                        self.settings = false;
+                        self.work(context, move || {
+                            WorkResult::Update(account.profile(), UpdateKind::Refresh)
+                        });
                     }
-                    if ui
+                } else if ui
+                    .add_enabled(self.pending.is_none(), primary(self.account_button_label()))
+                    .clicked()
+                {
+                    self.settings = false;
+                    self.sign_in(context);
+                }
+                if (self.account.is_some() || self.saved_session != SavedSession::Missing)
+                    && ui
                         .add_enabled(
                             self.pending.is_none(),
                             Button::new(t.get("Sign out", "Выйти")),
                         )
                         .clicked()
-                    {
-                        self.profile = None;
-                        self.account = None;
-                        self.profile_textures.clear();
-                    }
-                });
-            } else if ui
-                .add_enabled(
-                    self.pending.is_none(),
-                    primary(t.get("Sign in with Microsoft", "Войти через Microsoft")),
-                )
-                .clicked()
-            {
-                self.settings = false;
-                self.sign_in(context);
-            }
+                {
+                    self.notice = None;
+                    self.sign_out();
+                }
+            });
             if let Some(library) = &self.library {
                 ui.separator();
                 hint(ui, t.get("Local data folder", "Папка локальных данных"));
@@ -765,15 +773,22 @@ impl App {
             } else {
                 hint(
                     ui,
-                    t.get(
-                        "Sign in with Microsoft to see your capes.",
-                        "Войдите через Microsoft, чтобы увидеть свои плащи.",
-                    ),
+                    if matches!(self.saved_session, SavedSession::Stored(_)) {
+                        t.get(
+                            "Reconnect to load your capes.",
+                            "Восстановите вход, чтобы загрузить свои плащи.",
+                        )
+                    } else {
+                        t.get(
+                            "Sign in with Microsoft to see your capes.",
+                            "Войдите через Microsoft, чтобы увидеть свои плащи.",
+                        )
+                    },
                 );
                 if ui
                     .add_enabled(
                         self.pending.is_none(),
-                        Button::new(t.get("Sign in with Microsoft", "Войти через Microsoft")),
+                        Button::new(self.account_button_label()),
                     )
                     .clicked()
                 {
